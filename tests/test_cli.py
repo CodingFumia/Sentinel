@@ -1,9 +1,11 @@
-from ipaddress import IPv4Interface, IPv6Interface
+from datetime import UTC, datetime
+from ipaddress import IPv4Address, IPv4Interface, IPv4Network, IPv6Interface
 
 import pytest
 
 from sentinel import cli
 from sentinel.cli import main
+from sentinel.discovery import DeviceDiscoveryError, DiscoveredDevice, DiscoveryResult
 from sentinel.network import InterfaceDiscoveryError, NetworkInterface
 
 
@@ -69,3 +71,39 @@ def test_interfaces_error(
     result = capsys.readouterr()
     assert result.out == ""
     assert result.err == "sentinel interfaces: netlink unavailable\n"
+
+
+def test_discover_output_and_options(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def discover(
+        interface: str, subnet: str | None, *, timeout: float, retries: int
+    ) -> DiscoveryResult:
+        assert (interface, subnet, timeout, retries) == ("eth0", "192.0.2.0/29", 1.5, 1)
+        gateway = DiscoveredDevice(
+            IPv4Address("192.0.2.1"), "02:00:00:00:00:01", datetime(2026, 1, 1, tzinfo=UTC), True
+        )
+        return DiscoveryResult(IPv4Network("192.0.2.0/29"), 5, (gateway,))
+
+    monkeypatch.setattr(cli, "discover_devices", discover)
+    assert main([
+        "discover", "--interface", "eth0", "--subnet", "192.0.2.0/29",
+        "--timeout", "1.5", "--retries", "1",
+    ]) == 0
+    result = capsys.readouterr()
+    assert "192.0.2.1        02:00:00:00:00:01  2026-01-01T00:00:00+00:00  default gateway" in result.out
+    assert "eth0 192.0.2.0/29: 1/5 IPv4 targets responded (1 unique IP/MAC pairs)." in result.out
+    assert result.err == ""
+
+
+def test_discover_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fail(*args: object, **kwargs: object) -> DiscoveryResult:
+        raise DeviceDiscoveryError("Raw Ethernet access denied.")
+
+    monkeypatch.setattr(cli, "discover_devices", fail)
+    assert main(["discover", "--interface", "eth0"]) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert result.err == "sentinel discover: Raw Ethernet access denied.\n"
